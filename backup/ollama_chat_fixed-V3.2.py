@@ -1,0 +1,313 @@
+import tkinter as tk
+from tkinter import scrolledtext, Entry, Button, END, DISABLED, NORMAL, messagebox
+import requests
+import json
+import threading
+import os
+from tkinter import ttk
+import queue
+from datetime import datetime
+import time
+
+class OllamaChatApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Ollama Chat Interface (v3.2)")
+        self.root.geometry("800x600")
+        
+        # Ollama server configuration from environment or defaults
+        self.ollama_url = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+        self.model_name = tk.StringVar(root)
+        self.message_queue = queue.Queue()
+        self.log_window_visible = False
+
+        # Create GUI components
+        self.create_widgets()
+        self.create_log_window()
+        
+        # Conversation history
+        self.conversation_history = []
+        
+        # Initial model list fetch
+        self.refresh_models()
+
+        # Start the queue checker in the main thread
+        self.check_queue()
+        
+    def create_widgets(self):
+        # Header frame for model management
+        header_frame = tk.Frame(self.root)
+        header_frame.pack(padx=10, pady=5, fill=tk.X)
+        
+        tk.Label(header_frame, text="Ollama Server: {}".format(self.ollama_url)).pack(side=tk.LEFT)
+        
+        # Refresh models button
+        refresh_button = Button(header_frame, text="Refresh Models", command=self.refresh_models)
+        refresh_button.pack(side=tk.RIGHT)
+
+        # Log toggle button
+        self.log_button = Button(header_frame, text="Show Log", command=self.toggle_log_window)
+        self.log_button.pack(side=tk.RIGHT, padx=5)
+        
+        # Model selection dropdown
+        self.model_menu = ttk.Combobox(header_frame, textvariable=self.model_name, state="readonly")
+        self.model_menu.pack(side=tk.RIGHT, padx=(5, 5))
+        self.model_menu.bind("<<ComboboxSelected>>", self.on_model_select)
+        
+        # Chat display area
+        self.chat_display = scrolledtext.ScrolledText(
+            self.root, 
+            wrap=tk.WORD, 
+            state=DISABLED,
+            font=("Arial", 10)
+        )
+        self.chat_display.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        
+        # Input and action frame
+        input_frame = tk.Frame(self.root)
+        input_frame.pack(padx=10, pady=10, fill=tk.X)
+        
+        # Message entry
+        self.message_entry = Entry(input_frame, font=("Arial", 12))
+        self.message_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=5)
+        self.message_entry.bind("<Return>", lambda event: self.send_message())
+        
+        # Send button
+        send_button = Button(input_frame, text="Send", command=self.send_message)
+        send_button.pack(side=tk.RIGHT, padx=(5, 0))
+        
+        # Clear button
+        clear_button = Button(input_frame, text="Clear", command=self.clear_chat)
+        clear_button.pack(side=tk.RIGHT, padx=(0, 5))
+        
+        # Status label
+        self.status_label = tk.Label(self.root, text="Ready", font=("Arial", 9))
+        self.status_label.pack(pady=(0, 10))
+        
+        # Model actions frame
+        model_actions_frame = tk.Frame(self.root)
+        model_actions_frame.pack(pady=(0, 10))
+        
+        self.load_button = Button(model_actions_frame, text="Load Selected Model", command=self.load_model)
+        self.load_button.pack(side=tk.LEFT, padx=5)
+
+    def create_log_window(self):
+        self.log_window = tk.Toplevel(self.root)
+        self.log_window.title("API Log")
+        self.log_window.geometry("600x400")
+        self.log_window.protocol("WM_DELETE_WINDOW", self.toggle_log_window) # Catch close event
+        
+        self.log_text = scrolledtext.ScrolledText(self.log_window, wrap=tk.WORD, font=("Consolas", 8))
+        self.log_text.pack(expand=True, fill='both')
+        self.log_window.withdraw() # Hide the window initially
+
+    def toggle_log_window(self):
+        if self.log_window_visible:
+            self.log_window.withdraw()
+            self.log_button.config(text="Show Log")
+        else:
+            self.log_window.deiconify()
+            self.log_button.config(text="Hide Log")
+        self.log_window_visible = not self.log_window_visible
+
+    def log_message(self, message):
+        """Appends a timestamped message to the log window."""
+        timestamp = datetime.now().strftime("[%Y-%m-%d %H:%M:%S]")
+        self.log_text.insert(END, f"{timestamp} {message}\n")
+        self.log_text.see(END)
+
+    def on_model_select(self, event=None):
+        """Action when a model is selected from the dropdown."""
+        selected_model = self.model_name.get()
+        if selected_model:
+            self.add_message("System", f"Model selected: {selected_model}")
+            self.status_label.config(text=f"Ready to chat with {selected_model}")
+
+    def refresh_models(self):
+        """Fetches the list of models from the Ollama server and updates the dropdown."""
+        self.status_label.config(text="Fetching model list...")
+        thread = threading.Thread(target=self.fetch_models_async)
+        thread.daemon = True
+        thread.start()
+
+    def fetch_models_async(self):
+        """Asynchronously fetches models."""
+        try:
+            self.message_queue.put(('log', f"REQUEST: GET {self.ollama_url}/api/tags"))
+            
+            start_time = time.time()
+            response = requests.get(f"{self.ollama_url}/api/tags", timeout=10)
+            end_time = time.time()
+            duration = end_time - start_time
+
+            self.message_queue.put(('log', f"RESPONSE: {response.status_code} ({duration:.2f}s)"))
+            self.message_queue.put(('log', f"Body: {response.text}"))
+
+            if response.status_code == 200:
+                data = response.json()
+                model_names = [model['name'] for model in data.get('models', [])]
+                self.message_queue.put(('update_models', model_names))
+            else:
+                self.message_queue.put(('update_models', []))
+                self.message_queue.put(('add_message', "System", f"Error fetching models: {response.status_code} - {response.text}"))
+        except requests.exceptions.RequestException as e:
+            self.message_queue.put(('update_models', []))
+            self.message_queue.put(('add_message', "System", f"Connection Error: Could not reach Ollama server. Error: {str(e)}"))
+        finally:
+            self.message_queue.put(('update_status', "Ready"))
+
+    def update_model_list(self, model_names):
+        """Updates the model dropdown with fetched model names."""
+        self.model_menu['values'] = model_names
+        if model_names:
+            self.model_name.set(model_names[0])
+            self.add_message("System", f"Found {len(model_names)} models on server.")
+        else:
+            self.model_name.set("No models found")
+            self.add_message("System", "No models found. Please check your Ollama server and network.")
+            
+    def load_model(self):
+        """Sends a test prompt to the selected model to load it into VRAM."""
+        model_to_load = self.model_name.get()
+        if model_to_load and model_to_load != "No models found":
+            self.add_message("System", f"Attempting to load {model_to_load}...")
+            self.status_label.config(text=f"Loading {model_to_load}...")
+            thread = threading.Thread(target=self.send_test_prompt, args=(model_to_load,))
+            thread.daemon = True
+            thread.start()
+
+    def send_test_prompt(self, model_name):
+        """Sends a simple prompt to a model to force it to load."""
+        try:
+            payload = {
+                "model": model_name,
+                "prompt": "hi",
+                "stream": False
+            }
+            self.message_queue.put(('log', f"REQUEST: POST {self.ollama_url}/api/generate"))
+            self.message_queue.put(('log', f"Payload: {payload}"))
+            
+            start_time = time.time()
+            response = requests.post(f"{self.ollama_url}/api/generate", json=payload, timeout=60)
+            end_time = time.time()
+            duration = end_time - start_time
+
+            self.message_queue.put(('log', f"RESPONSE: {response.status_code} ({duration:.2f}s)"))
+            self.message_queue.put(('log', f"Body: {response.text}"))
+
+            if response.status_code == 200:
+                self.message_queue.put(('add_message', "System", f"Model {model_name} successfully loaded in {duration:.2f}s."))
+            else:
+                self.message_queue.put(('add_message', "System", f"Error loading model {model_name}. Status: {response.status_code}"))
+        except requests.exceptions.RequestException as e:
+            self.message_queue.put(('add_message', "System", f"Error loading model {model_name}: {str(e)}"))
+        finally:
+            self.message_queue.put(('update_status', "Ready"))
+            
+    def add_message(self, sender, message):
+        """Add a message to the chat display"""
+        self.chat_display.config(state=NORMAL)
+        self.chat_display.insert(tk.END, f"{sender}: {message}\n\n")
+        self.chat_display.config(state=DISABLED)
+        self.chat_display.yview(tk.END)
+        
+    def send_message(self):
+        """Send user message to Ollama and display response"""
+        user_message = self.message_entry.get().strip()
+        model_to_use = self.model_name.get()
+        if not user_message or not model_to_use or model_to_use == "No models found":
+            return
+            
+        self.add_message("You", user_message)
+        self.message_entry.delete(0, END)
+        self.message_entry.config(state=DISABLED)
+        self.status_label.config(text="Thinking...")
+        
+        thread = threading.Thread(target=self.get_ollama_response, args=(user_message, model_to_use,))
+        thread.daemon = True
+        thread.start()
+        
+    def get_ollama_response(self, user_message, model_name):
+        """Get response from Ollama server"""
+        try:
+            payload = {
+                "model": model_name,
+                "prompt": user_message,
+                "stream": False
+            }
+
+            self.message_queue.put(('log', f"REQUEST: POST {self.ollama_url}/api/generate"))
+            self.message_queue.put(('log', f"Payload: {payload}"))
+            
+            start_time = time.time()
+            response = requests.post(f"{self.ollama_url}/api/generate", json=payload, timeout=600)
+            end_time = time.time()
+            duration = end_time - start_time
+
+            self.message_queue.put(('log', f"RESPONSE: {response.status_code} ({duration:.2f}s)"))
+            self.message_queue.put(('log', f"Body: {response.text}"))
+
+            if response.status_code == 200:
+                data = response.json()
+                ai_response = data.get("response", "No response received")
+                self.message_queue.put(('add_message', "AI", ai_response + f" (took {duration:.2f}s)"))
+                self.message_queue.put(('update_status', f"Ready with {model_name}"))
+            else:
+                error_msg = f"Error {response.status_code}: {response.text}"
+                self.message_queue.put(('add_message', "System", f"Error: {error_msg}"))
+                self.message_queue.put(('update_status', "Error occurred"))
+                
+        except requests.exceptions.RequestException as e:
+            error_msg = f"Connection Error: {str(e)}"
+            self.message_queue.put(('add_message', "System", f"Error: {error_msg}"))
+            self.message_queue.put(('update_status', "Connection Error"))
+        except Exception as e:
+            error_msg = f"Unexpected Error: {str(e)}"
+            self.message_queue.put(('add_message', "System", f"Error: {error_msg}"))
+            self.message_queue.put(('update_status', "Error occurred"))
+        finally:
+            self.message_queue.put(('enable_entry',))
+
+    def clear_chat(self):
+        """Clear the chat display"""
+        self.chat_display.config(state=NORMAL)
+        self.chat_display.delete(1.0, END)
+        self.chat_display.config(state=DISABLED)
+        self.add_message("System", "Chat cleared. Start a new conversation!")
+        
+    def check_queue(self):
+        try:
+            while True:
+                task = self.message_queue.get_nowait()
+                task_type = task[0]
+                
+                if task_type == 'update_models':
+                    self.update_model_list(task[1])
+                elif task_type == 'add_message':
+                    self.add_message(task[1], task[2])
+                elif task_type == 'update_status':
+                    self.status_label.config(text=task[1])
+                elif task_type == 'enable_entry':
+                    self.message_entry.config(state=NORMAL)
+                    self.message_entry.focus()
+                elif task_type == 'refresh_models':
+                    self.refresh_models()
+                elif task_type == 'log':
+                    self.log_message(task[1])
+
+        except queue.Empty:
+            pass
+        finally:
+            self.root.after(100, self.check_queue)
+
+def main():
+    root = tk.Tk()
+    try:
+        app = OllamaChatApp(root)
+        root.mainloop()
+    except Exception as e:
+        messagebox.showerror("Application Error", f"Failed to start application: {str(e)}")
+        root.destroy()
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,97 @@
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Bouncing Ball</title>
+<style>
+  .container {
+    position: relative;
+    width: 200px;
+    height: 200px;
+    border: 1px solid black;
+    overflow: hidden;
+    margin-bottom: 10px;
+    transform-style: preserve-3d;
+    transition: all 0.5s ease;
+  }
+  .ball {
+    position: absolute;
+    bottom: 0;
+    width: 20px;
+    height: 20px;
+    background-color: red;
+    border-radius: 50%;
+  }
+  #rotateRight {
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+
+<div class="container" id="container">
+  <div class="ball" id="ball"></div>
+</div>
+<button id="rotateRight">Rotate Right</button>
+
+<script>
+// Constants
+const ball = document.getElementById('ball');
+const container = document.getElementById('container');
+let angle = 0;
+
+// Variables for physics calculations
+let xVelocity = 1;
+let yVelocity = -2;
+let lastX = 100;
+let lastY = 100;
+
+function updatePosition() {
+  // Move the ball
+  let newX = lastX + xVelocity;
+  let newY = lastY + yVelocity;
+
+  // Check for collisions with container walls
+  if (newX < 0 || newX > container.offsetWidth) xVelocity *= -1;
+  if (newY < 0 || newY > container.offsetHeight) yVelocity *= -1;
+
+  // Update last positions
+  lastX = newX;
+  lastY = newY;
+
+  // Set new position of the ball
+  ball.style.left = `${lastX}px`;
+  ball.style.top = `${lastY}px`;
+}
+
+function rotateSquare() {
+  angle += 90; // Rotate 90 degrees clockwise
+  container.style.transform = `rotate(${angle}deg)`;
+  // Adjust the ball's coordinates after rotation
+  let rotatedBallPosition = getRotatedPoint(lastX - container.offsetLeft + container.offsetWidth / 2,
+                                             lastY - container.offsetTop + container.offsetHeight / 2,
+                                             angle);
+  ball.style.left = `${rotatedBallPosition.x}px`;
+  ball.style.top = `${rotatedBallPosition.y}px`;
+}
+
+// Calculate rotated point (a basic implementation for demonstration)
+function getRotatedPoint(x, y, angle) {
+  let radianAngle = angle * Math.PI / 180;
+  let newX = x * Math.cos(radianAngle) - y * Math.sin(radianAngle);
+  let newY = x * Math.sin(radianAngle) + y * Math.cos(radianAngle);
+
+  return {x: newX, y: newY};
+}
+
+// Main loop
+setInterval(updatePosition, 10); // Update the position every 10ms
+
+// Event listener for rotation button
+document.getElementById('rotateRight').addEventListener('click', rotateSquare);
+</script>
+
+</body>
+</html>
+```
